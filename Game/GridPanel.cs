@@ -26,24 +26,29 @@ internal static class GridPanel
 {
     public static FieldInfo? TerminalScreenField;   // optional: SessionInGameUISessionComponent._terminalScreen
 
+    /// <summary>The grid currently selected in a Control Panel, shared by the UI and server threads.</summary>
     private sealed class Request
     {
-        public required ControlPanelViewModel Vm;
-        public required EntityId GridId;
+        public required ControlPanelViewModel Vm;   // the Control Panel it was selected in
+        public required EntityId GridId;            // the grid's id, as the UI knows it
         public DateTime Created = DateTime.UtcNow;
         public Entity? Grid;          // server thread only: resolved once
-        public bool Resolved;
+        public bool Resolved;         // true once we've tried to resolve Grid (found or not)
     }
 
+    // Guards _current, _pending and _serverTicks, which both threads use.
     private static readonly object Gate = new();
-    private static Request? _current;
-    private static bool _pending;
-    private static int _serverTicks;
-    private static bool _loggedUi, _loggedServer, _loggedInject, _loggedScan;
+    private static Request? _current;      // null = nothing to read
+    private static bool _pending;          // new selection: read it on the very next server tick
+    private static int _serverTicks;       // ticks since the last read (60 ~ 1 second)
+    private static bool _loggedUi, _loggedServer, _loggedInject, _loggedScan;   // first-time log lines
 
     // UI thread only.
+    // Every TextBlock we added (weak references, so closed screens can be garbage-collected).
     private static readonly List<WeakReference<TextBlock>> Boxes = new();
+    // Which status screens already have our TextBlock, so we never add a second one.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GridStatusScreen, TextBlock> Injected = new();
+    // The current text, also given to boxes created later.
     private static string _text = "";
 
     // ---------------- UI thread ----------------
@@ -52,12 +57,15 @@ internal static class GridPanel
     public static void OnStatusScreenBuilt(GridStatusScreen screen)
     {
         if (Injected.TryGetValue(screen, out _))
-            return;
+            return;   // already has our text
+        // The status box's content is a vertical StackPanel of lines; if a game update changes
+        // that, log it and leave the box alone rather than guess.
         if (screen.Content is not StackPanel root)
         {
             Log.Write($"GridStatusScreen layout changed (content is {screen.Content?.GetType().Name ?? "null"}); can't add the thrust text.");
             return;
         }
+        // Our text block: wraps long lines, 12 px gap above, hidden while there's no text.
         var tb = new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
@@ -68,6 +76,7 @@ internal static class GridPanel
         tb.Classes.Add("ResourceInfo");   // same style as the Mass / PCU / Owner lines
         root.Children.Add(tb);
         Injected.AddOrUpdate(screen, tb);
+        // Tidy up references to boxes that no longer exist, then remember this one.
         Boxes.RemoveAll(w => !w.TryGetTarget(out _));
         Boxes.Add(new WeakReference<TextBlock>(tb));
         if (!_loggedInject)
@@ -83,12 +92,14 @@ internal static class GridPanel
     /// </summary>
     private static void InjectIntoExistingScreens()
     {
+        // The game's main window (Avalonia desktop app).
         var window = (Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow;
         if (window == null)
         {
             if (!_loggedScan) { _loggedScan = true; Log.Write("Visual tree scan: no main window."); }
             return;
         }
+        // Walk every control in the window and give each status box our text block.
         int found = 0;
         foreach (var v in Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window))
         {
@@ -105,6 +116,7 @@ internal static class GridPanel
         }
     }
 
+    /// <summary>UI thread: puts the text in every box we added (empty text hides the box).</summary>
     private static void SetText(string text)
     {
         _text = text;
@@ -118,9 +130,15 @@ internal static class GridPanel
         }
     }
 
+    /// <summary>Is the same grid still selected in that Control Panel?</summary>
     private static bool StillShowing(Request req) =>
         req.Vm.SelectedGridModel is { } g && g.EntityId.Equals(req.GridId);
 
+    /// <summary>
+    /// UI thread, right after the player selected the grid row. Makes sure the status box has our
+    /// text block, shows "reading..." (or the single-player notice), and leaves a Request for the
+    /// server thread.
+    /// </summary>
     public static void OnGridShown(ControlPanelViewModel vm)
     {
         var grid = vm.SelectedGridModel;
@@ -134,6 +152,7 @@ internal static class GridPanel
         // The status box may only be built/attached after this selection change: look again shortly.
         Dispatcher.UIThread.Post(() => Hooks.Panel.Run(InjectIntoExistingScreens), DispatcherPriority.Background);
         SetText(Sessions.Server != null ? GridText.Waiting : GridText.NeedsSinglePlayer);
+        // Without an in-process server (multiplayer guest) there's nothing to read.
         lock (Gate)
         {
             _current = Sessions.Server != null ? req : null;
@@ -146,6 +165,7 @@ internal static class GridPanel
         }
     }
 
+    /// <summary>Stop reading for this Control Panel.</summary>
     private static void Clear(ControlPanelViewModel vm)
     {
         lock (Gate)
@@ -157,6 +177,8 @@ internal static class GridPanel
 
     // ---------------- server thread ----------------
 
+    /// <summary>Scene.Tick postfix, every scene. Acts only on the in-process server's scene:
+    /// reads the selected grid when it's new, then about once a second.</summary>
     public static void OnSceneTick(Scene scene)
     {
         var server = Sessions.Server;
@@ -175,12 +197,14 @@ internal static class GridPanel
             _pending = false;
             _serverTicks = 0;
         }
+        // Without terminal-closed detection, give up after 15 minutes so we don't read forever.
         if (TerminalScreenField == null && DateTime.UtcNow - req.Created > TimeSpan.FromMinutes(15))
         {
             Clear(req.Vm);
             return;
         }
 
+        // First read of this selection: turn the UI's grid id into the server's grid entity.
         if (!req.Resolved)
         {
             req.Resolved = true;
@@ -218,6 +242,7 @@ internal static class GridPanel
             return;
         }
 
+        // Avalonia controls may only be changed on the UI thread: hand the text over.
         Dispatcher.UIThread.Post(() => Hooks.Panel.Run(() =>
         {
             if (!StillShowing(req))
@@ -239,6 +264,7 @@ internal static class GridPanel
     {
         if (TerminalScreenField == null)
             return;
+        // The in-game UI component's private _terminalScreen is null while the terminal is closed.
         foreach (var sc in client.SessionComponents.Components)
         {
             if (sc.GetType().Name != "SessionInGameUISessionComponent")
@@ -249,6 +275,7 @@ internal static class GridPanel
         }
     }
 
+    /// <summary>Forget the selection (terminal closed or world unloaded).</summary>
     public static void Reset()
     {
         lock (Gate)

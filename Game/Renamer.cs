@@ -20,21 +20,26 @@ namespace ThrustProfilerMP.Game;
 /// </summary>
 internal static class Renamer
 {
+    // The key's id in keys.json, and its default.
     private const string KeyId = "nameThrusters";
     private const string KeyDefault = "Keyboard::NumpadMultiply";
 
+    // The key's short name, for the panel hint and the log ("NumpadMultiply").
     public static string KeyLabel => PluginKeys.Label(KeyId, KeyDefault);
 
-    private static DigitalInput? _key;
-    private static InputDeviceManager? _subscribed;
-    private static bool _wasDown;
-    private static volatile bool _requested;
+    private static DigitalInput? _key;                 // the resolved key, looked up once
+    private static InputDeviceManager? _subscribed;    // the input system we listen to
+    private static bool _wasDown;                      // key state last frame, to catch the moment it goes down
+    private static volatile bool _requested;           // set on key press, cleared by the server tick that does the work
 
     private static readonly object Gate = new();
+    // Characters (their "can sit" components) that sat down recently, newest last.
     private static readonly List<SeatableComponent> Seatables = new();
 
     // ---------------- seat tracking (any thread the game sits on) ----------------
 
+    /// <summary>A character sat down. Remember it (newest last, at most 32) so the server tick can
+    /// find which seat the player is in.</summary>
     public static void OnSittingStarted(SeatableComponent seatable)
     {
         lock (Gate)
@@ -53,9 +58,10 @@ internal static class Renamer
     {
         InputDeviceManager? dm;
         try { dm = Singleton<InputDeviceManager>.Instance; }
-        catch { return; }
+        catch { return; }   // input system not created yet: try again next second
         if (dm == null || ReferenceEquals(dm, _subscribed))
-            return;
+            return;   // already listening to this one
+        // Resolve the key once, move our listener to the (new) input system.
         _key ??= PluginKeys.Get(KeyId, KeyDefault);
         if (_subscribed != null)
             _subscribed.OnBeforeProcessInput -= OnBeforeProcessInput;
@@ -64,6 +70,7 @@ internal static class Renamer
         Log.Write($"Key: name thrusters by direction = {KeyLabel}.");
     }
 
+    /// <summary>Stop listening for the key.</summary>
     public static void Unsubscribe()
     {
         if (_subscribed != null)
@@ -71,6 +78,8 @@ internal static class Renamer
         _subscribed = null;
     }
 
+    /// <summary>Input thread, every frame before the game handles input. Turns a key press
+    /// (up -> down) into a rename request. Holding the key only counts once.</summary>
     private static void OnBeforeProcessInput(InputDeviceManager dm) => Hooks.Rename.Run(() =>
     {
         if (_key is not DigitalInput key || dm.Keyboard == null)
@@ -86,17 +95,20 @@ internal static class Renamer
             if (window != null && (!window.IsActive || window.ShowCursor))
                 return;   // alt-tabbed, or a menu/terminal/chat is open (the key could be typing)
         }
-        catch { }
+        catch { }   // can't tell: allow the press
+        // The actual renaming happens on the server thread (OnSceneTick).
         _requested = true;
         Log.Write($"{KeyLabel} pressed: naming thrusters by direction.");
     });
 
     // ---------------- server thread ----------------
 
+    /// <summary>Scene.Tick postfix. When a rename was requested, find the player's seat and rename
+    /// the thrusters on its grid, on the server (single player / host only).</summary>
     public static void OnSceneTick(Scene scene)
     {
         if (!_requested)
-            return;
+            return;   // the usual case: nothing to do
         var server = Sessions.Server;
         if (server == null)
         {
@@ -108,6 +120,7 @@ internal static class Renamer
             return;
         _requested = false;
 
+        // Newest first: the most recent character to sit down in this world who is still seated.
         Keen.VRage.DCS.Components.Entity? seatEntity = null;
         lock (Gate)
         {

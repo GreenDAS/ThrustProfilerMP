@@ -25,11 +25,14 @@ namespace ThrustProfilerMP.Game;
 /// </summary>
 internal static class GridScan
 {
+    /// <summary>Which grid axes a seat's forward, up and left point along.
+    /// Base6Directions = the six grid axes (Forward, Backward, Up, Down, Left, Right).</summary>
     private struct Orientation
     {
         public Base6Directions.Direction Forward, Up, Left;
     }
 
+    /// <summary>The first component of type T (or a subclass of it) on an entity, or null.</summary>
     private static T? Find<T>(Entity e) where T : class
     {
         foreach (var c in e.Components)
@@ -38,15 +41,19 @@ internal static class GridScan
         return null;
     }
 
+    /// <summary>Every block on a grid. The grid's block octree holds them; entries may be null.</summary>
     private static Span<CubeBlockComponent?> Blocks(Entity grid)
     {
         var storage = Find<BlockOctreeComponent>(grid);
         return storage == null ? Span<CubeBlockComponent?>.Empty : storage.GetAllCubeBlocks();
     }
 
+    /// <summary>A block's name as the terminal shows it: its custom name if it has one
+    /// (functional blocks), else its block type's display name.</summary>
     private static string NameOf(CubeBlockComponent block) =>
         block is FunctionalBlockComponent fb ? fb.DisplayName.EvaluateText() : block.Definition.LocalizableBlockTypeDisplayName.EvaluateText();
 
+    /// <summary>The seat's orientation on its grid. No seat: use the grid's own axes.</summary>
     private static Orientation OrientationOf(CubeBlockComponent? seat)
     {
         if (seat == null)
@@ -66,17 +73,29 @@ internal static class GridScan
         return RelDir.Right;
     }
 
+    /// <summary>
+    /// Reads one grid in three steps:
+    ///   1. one pass over all blocks: add up thrust per grid axis, find seats and cockpits,
+    ///      and add up cargo/crew mass;
+    ///   2. pick the reference seat and turn grid axes into seat-relative directions;
+    ///   3. empty mass = the grid's total mass minus cargo and crew.
+    /// </summary>
     public static GridReading Read(Entity grid)
     {
         var r = new GridReading();
+        // Air density and water submersion where the grid is: they set each thrust type's efficiency.
         float density = 0f, water = 0f;
         if (grid.Data.TryGet<AirData>(out var air)) density = air.Density;
         if (grid.Data.TryGet<WaterSubmersionData>(out var sub)) water = sub.Submersion;
+        // The game's thrust classes (ion, atmospheric, hydrogen...) with their efficiency curves.
         var classes = Singleton<DefinitionManager>.Instance.GetConfiguration<ThrustClassesConfiguration>();
 
         // One pass over the blocks: thrust per GRID-space direction, seats, dynamic (cargo/crew) mass.
+        // Indexed by the grid axis number masked to 0..7 (only 6 are used); 8 slots keep the mask safe.
         var ratedGrid = new float[8];
         var availGrid = new float[8];
+        // piloted: any occupied seat. pilotedCockpit: an occupied cockpit (preferred).
+        // firstCockpit: the fallback when nobody sits anywhere.
         CubeBlockComponent? piloted = null, pilotedCockpit = null, firstCockpit = null;
         float dynamicKg = 0f;
         foreach (var block in Blocks(grid))
@@ -84,8 +103,10 @@ internal static class GridScan
             if (block == null)
                 continue;
             var entity = block.Entity;
+            // Mass that comes and goes: inventory contents and seated characters.
             dynamicKg += IDynamicMassProvider.CollectDynamicMassFor(entity);
 
+            // What kind of block is it? Look at its components.
             ThrusterComponent? thruster = null;
             SeatComponent? seat = null;
             bool cockpit = false;
@@ -95,6 +116,7 @@ internal static class GridScan
                 else if (c is SeatComponent s) seat = s;
                 else if (c is CockpitComponent) cockpit = true;
             }
+            // "??=" keeps the first one found.
             if (seat?.Pilot != null)
             {
                 piloted ??= block;
@@ -103,20 +125,23 @@ internal static class GridScan
             if (cockpit)
                 firstCockpit ??= block;
 
+            // From here on, thrusters only. ThrustData.Direction is the grid axis it pushes the grid along.
             if (thruster == null || !entity.Data.TryGet<ThrustData>(out var td))
                 continue;
             var def = thruster.Definition;
             int g = (int)td.Direction & 7;
             r.Thrusters++;
-            ratedGrid[g] += def.ThrustPower;
+            ratedGrid[g] += def.ThrustPower;   // rated: counts even when off or unpowered
             if (entity.Data.Has<DisabledTag>())
-                continue;
+                continue;   // switched off: adds nothing to "now"
             float eff = classes.ThrustClasses.TryGetValue(def.ThrustClass, out var cls)
                 ? GridMovementCollectorComponent.GetThrustEfficiency(in cls, density, water)
                 : 1f;
             availGrid[g] += td.MaxThrustPower * eff;   // MaxThrustPower is 0 without power/fuel
         }
 
+        // Step 2: the reference seat, in order of preference: the occupied cockpit, any occupied
+        // seat, the first cockpit, or (none at all) the grid's own axes.
         CubeBlockComponent? reference = pilotedCockpit ?? piloted;
         if (reference != null)
             r.Reference = RefKind.SeatedHere;
@@ -128,6 +153,7 @@ internal static class GridScan
         if (reference != null)
             r.ReferenceName = NameOf(reference);
         var o = OrientationOf(reference);
+        // Move each grid axis's totals into the matching seat-relative slot.
         foreach (Base6Directions.Direction d in new[] { Base6Directions.Direction.Forward, Base6Directions.Direction.Backward, Base6Directions.Direction.Up, Base6Directions.Direction.Down, Base6Directions.Direction.Left, Base6Directions.Direction.Right })
         {
             int i = (int)Relative(d, o), g = (int)d & 7;
@@ -135,6 +161,7 @@ internal static class GridScan
             r.AvailableN[i] += availGrid[g];
         }
 
+        // Step 3: ComputedMass is the same total the terminal's Mass shows (blocks + cargo + crew).
         var mass = Find<GridMassComputerComponent>(grid);
         if (mass != null && mass.ComputedMass > 0f)
         {
@@ -149,6 +176,7 @@ internal static class GridScan
     public static int RenameThrusters(Entity seatBlockEntity, out string seatName)
     {
         seatName = "";
+        // The seat block and the grid it's on.
         var seat = Find<CubeBlockComponent>(seatBlockEntity);
         var grid = seat?.Grid?.Entity;
         if (seat == null || grid == null)
@@ -158,12 +186,14 @@ internal static class GridScan
         int renamed = 0;
         foreach (var block in Blocks(grid))
         {
+            // Only thrusters (they are functional blocks, which are the ones that have a name).
             if (block is not FunctionalBlockComponent fb || Find<ThrusterComponent>(block.Entity) == null)
                 continue;
             if (!block.Entity.Data.TryGet<ThrustData>(out var td))
                 continue;
             // Keep the block's current name (stock or player-given); only add/replace the direction word.
             string name = GridText.WithDirection(fb.DisplayName.RawText, Relative(td.Direction, o));
+            // Setting DisplayName on the server is enough: the game sends the new name to clients.
             if (fb.DisplayName.RawText != name)
             {
                 fb.DisplayName = new LocalizableText(name);

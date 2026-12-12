@@ -1,3 +1,6 @@
+// The game hooks this plugin uses, grouped into two features. SE2Core checks each feature's hooks
+// against the installed game at startup; if an update renamed something, only that feature is
+// switched off (with a line in the log) instead of crashing the game.
 using Keen.Game2.Client.UI.TerminalScreen.ControlPanel;
 using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.DCS.Scenes;
@@ -16,15 +19,22 @@ namespace ThrustProfilerMP.Game;
 [FeatureDeclarations]
 internal static class Hooks
 {
+    // Set by Declare(). Feature.Run(...) only runs code while that feature is ON.
     public static Feature Panel = null!, Rename = null!;
 
+    /// <summary>Called once by SE2Core at install time to declare the features and their hooks.</summary>
     public static void Declare()
     {
         Panel = Feature.Define("Grid thrust and empty mass in terminal", f =>
         {
+            // The player selected the grid row in the Control Panel (private game method).
             f.Postfix(typeof(ControlPanelViewModel), "ShowGridInInspector", typeof(Hooks), nameof(GridShownPostfix));
+            // The grid status box (Mass / PCU / Owner) was created: we add our own text block to it.
+            // ".ctor" is how Harmony names a constructor.
             f.Postfix(typeof(Keen.Game2.Client.UI.TerminalScreen.ControlPanel.Views.GridStatusScreen), ".ctor", typeof(Hooks), nameof(StatusScreenCtorPostfix));
+            // Every simulation tick: the server-side reading happens here.
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(PanelTickPostfix));
+            // Optional: lets the refresh stop as soon as the terminal closes.
             GridPanel.TerminalScreenField = Bind.Field(typeof(Keen.Game2.Client.UI.InGame.SessionInGameUISessionComponent), "_terminalScreen", out var why);
             if (GridPanel.TerminalScreenField == null)
                 Log.Write($"Terminal-closed detection off ({why}); live refresh stops after 15 minutes instead.");
@@ -32,7 +42,9 @@ internal static class Hooks
 
         Rename = Feature.Define("Name thrusters by direction (key)", f =>
         {
+            // A character sat down in a seat: remember which seat is the player's.
             f.Postfix(typeof(SeatableComponent), "SittingStarted", typeof(Hooks), nameof(SittingStartedPostfix));
+            // Every simulation tick: a pending rename is carried out on the server here.
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(RenameTickPostfix));
         });
     }
@@ -42,6 +54,7 @@ internal static class Hooks
     {
         Panel.Run(() =>
         {
+            // No world loaded: forget the selection. Otherwise stop refreshing once the terminal closes.
             var client = Sessions.Client;
             if (client == null)
                 GridPanel.Reset();
@@ -50,11 +63,13 @@ internal static class Hooks
         });
         Rename.Run(() =>
         {
+            // Start listening for the rename key once a world is loaded.
             if (Sessions.Client != null)
                 Renamer.EnsureSubscribed();
         });
     }
 
+    // Harmony passes "__instance": the object the original game method ran on.
     private static void GridShownPostfix(ControlPanelViewModel __instance) =>
         Panel.Run(() => GridPanel.OnGridShown(__instance));
 
