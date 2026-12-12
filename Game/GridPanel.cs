@@ -1,0 +1,260 @@
+using System.Reflection;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Threading;
+using Keen.Game2.Client.UI.TerminalScreen.ControlPanel;
+using Keen.Game2.Client.UI.TerminalScreen.ControlPanel.Views;
+using Keen.VRage.DCS.Components;
+using Keen.VRage.DCS.Scenes;
+using Keen.VRage.Multiplayer.SecureIds;
+using SE2Core;
+
+namespace ThrustProfilerMP.Game;
+
+/// <summary>
+/// Terminal Control Panel: when the grid row is selected, add thrust per direction and empty mass
+/// under Mass / PCU / Owner in the grid's status box (GridStatusScreen, right side).
+/// The block description slot (DetailsInfo) is hidden by the game while a grid is selected, so we
+/// inject our own TextBlock into GridStatusScreen's root StackPanel when the view is built.
+///
+/// - UI thread (GridStatusScreen ctor postfix): add the TextBlock.
+/// - UI thread (ShowGridInInspector postfix): note the grid, show a placeholder.
+/// - Server thread (Scene.Tick postfix, single player): read the grid now, then about once a
+///   second while it stays selected, and post the text back to the UI thread.
+/// </summary>
+internal static class GridPanel
+{
+    public static FieldInfo? TerminalScreenField;   // optional: SessionInGameUISessionComponent._terminalScreen
+
+    private sealed class Request
+    {
+        public required ControlPanelViewModel Vm;
+        public required EntityId GridId;
+        public DateTime Created = DateTime.UtcNow;
+        public Entity? Grid;          // server thread only: resolved once
+        public bool Resolved;
+    }
+
+    private static readonly object Gate = new();
+    private static Request? _current;
+    private static bool _pending;
+    private static int _serverTicks;
+    private static bool _loggedUi, _loggedServer, _loggedInject, _loggedScan;
+
+    // UI thread only.
+    private static readonly List<WeakReference<TextBlock>> Boxes = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GridStatusScreen, TextBlock> Injected = new();
+    private static string _text = "";
+
+    // ---------------- UI thread ----------------
+
+    /// <summary>GridStatusScreen ctor postfix: add our TextBlock under Mass / PCU / Owner.</summary>
+    public static void OnStatusScreenBuilt(GridStatusScreen screen)
+    {
+        if (Injected.TryGetValue(screen, out _))
+            return;
+        if (screen.Content is not StackPanel root)
+        {
+            Log.Write($"GridStatusScreen layout changed (content is {screen.Content?.GetType().Name ?? "null"}); can't add the thrust text.");
+            return;
+        }
+        var tb = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Avalonia.Thickness(0, 12, 0, 0),
+            Text = _text,
+            IsVisible = _text.Length > 0,
+        };
+        tb.Classes.Add("ResourceInfo");   // same style as the Mass / PCU / Owner lines
+        root.Children.Add(tb);
+        Injected.AddOrUpdate(screen, tb);
+        Boxes.RemoveAll(w => !w.TryGetTarget(out _));
+        Boxes.Add(new WeakReference<TextBlock>(tb));
+        if (!_loggedInject)
+        {
+            _loggedInject = true;
+            Log.Write("Added thrust text to the grid status box.");
+        }
+    }
+
+    /// <summary>
+    /// The ctor postfix misses status screens built before the plugin patched (or if the ctor got
+    /// inlined), so also look for them in the main window's visual tree when a grid is shown.
+    /// </summary>
+    private static void InjectIntoExistingScreens()
+    {
+        var window = (Avalonia.Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow;
+        if (window == null)
+        {
+            if (!_loggedScan) { _loggedScan = true; Log.Write("Visual tree scan: no main window."); }
+            return;
+        }
+        int found = 0;
+        foreach (var v in Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(window))
+        {
+            if (v is GridStatusScreen screen)
+            {
+                found++;
+                OnStatusScreenBuilt(screen);
+            }
+        }
+        if (!_loggedScan && found > 0)
+        {
+            _loggedScan = true;
+            Log.Write($"Visual tree scan: {found} grid status box(es) found.");
+        }
+    }
+
+    private static void SetText(string text)
+    {
+        _text = text;
+        foreach (var w in Boxes)
+        {
+            if (w.TryGetTarget(out var tb))
+            {
+                tb.Text = text;
+                tb.IsVisible = text.Length > 0;
+            }
+        }
+    }
+
+    private static bool StillShowing(Request req) =>
+        req.Vm.SelectedGridModel is { } g && g.EntityId.Equals(req.GridId);
+
+    public static void OnGridShown(ControlPanelViewModel vm)
+    {
+        var grid = vm.SelectedGridModel;
+        if (grid == null)
+        {
+            Clear(vm);
+            return;
+        }
+        var req = new Request { Vm = vm, GridId = grid.EntityId };
+        InjectIntoExistingScreens();
+        // The status box may only be built/attached after this selection change: look again shortly.
+        Dispatcher.UIThread.Post(() => Hooks.Panel.Run(InjectIntoExistingScreens), DispatcherPriority.Background);
+        SetText(Sessions.Server != null ? GridText.Waiting : GridText.NeedsSinglePlayer);
+        lock (Gate)
+        {
+            _current = Sessions.Server != null ? req : null;
+            _pending = true;
+        }
+        if (!_loggedUi)
+        {
+            _loggedUi = true;
+            Log.Write($"Grid selected in the terminal: {grid.DisplayName}.");
+        }
+    }
+
+    private static void Clear(ControlPanelViewModel vm)
+    {
+        lock (Gate)
+        {
+            if (_current != null && ReferenceEquals(_current.Vm, vm))
+                _current = null;
+        }
+    }
+
+    // ---------------- server thread ----------------
+
+    public static void OnSceneTick(Scene scene)
+    {
+        var server = Sessions.Server;
+        if (server == null || !ReferenceEquals(scene, server.Scene))
+            return;
+
+        Request? req;
+        lock (Gate)
+        {
+            req = _current;
+            if (req == null)
+                return;
+            bool due = _pending || ++_serverTicks >= 60;   // new selection now, else ~1 s
+            if (!due)
+                return;
+            _pending = false;
+            _serverTicks = 0;
+        }
+        if (TerminalScreenField == null && DateTime.UtcNow - req.Created > TimeSpan.FromMinutes(15))
+        {
+            Clear(req.Vm);
+            return;
+        }
+
+        if (!req.Resolved)
+        {
+            req.Resolved = true;
+            ISecureEntityIds? secure = null;
+            foreach (var c in server.SessionComponents.Components)
+                if (c is ISecureEntityIds s) { secure = s; break; }
+            req.Grid = secure?.TryGetEntity(req.GridId, null);
+            if (req.Grid == null)
+                Log.Write($"Grid {req.GridId} not found on the server.");
+        }
+        if (req.Grid == null)
+        {
+            Clear(req.Vm);
+            return;
+        }
+
+        string text;
+        try
+        {
+            var reading = GridScan.Read(req.Grid);
+            text = GridText.Format(reading, Renamer.KeyLabel);
+            if (!_loggedServer)
+            {
+                _loggedServer = true;
+                Log.Write($"Server read: ref={reading.Reference} '{reading.ReferenceName}', thrusters={reading.Thrusters}, " +
+                          $"rated F/B/U/D/L/R={string.Join("/", reading.RatedN.Select(GridText.Force))}, empty={reading.EmptyMassKg} kg, extra={reading.CargoAndCrewKg} kg");
+            }
+        }
+        catch (Exception ex)
+        {
+            // Grid closed or split since the selection: stop reading it.
+            Log.Write($"Grid read failed, stopping: {ex.GetType().Name}: {ex.Message}");
+            req.Grid = null;
+            Clear(req.Vm);
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() => Hooks.Panel.Run(() =>
+        {
+            if (!StillShowing(req))
+            {
+                // Selection changed: drop this request.
+                lock (Gate)
+                {
+                    if (ReferenceEquals(_current, req))
+                        _current = null;
+                }
+                return;
+            }
+            SetText(text);
+        }));
+    }
+
+    /// <summary>Engine thread, 1 Hz: stop live refresh once the terminal is closed.</summary>
+    public static void CheckTerminalOpen(Keen.VRage.Core.Game.Systems.Session client)
+    {
+        if (TerminalScreenField == null)
+            return;
+        foreach (var sc in client.SessionComponents.Components)
+        {
+            if (sc.GetType().Name != "SessionInGameUISessionComponent")
+                continue;
+            if (TerminalScreenField.GetValue(sc) == null)
+                Reset();
+            return;
+        }
+    }
+
+    public static void Reset()
+    {
+        lock (Gate)
+        {
+            _current = null;
+            _pending = false;
+        }
+    }
+}
