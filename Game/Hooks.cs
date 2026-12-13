@@ -20,7 +20,7 @@ namespace ThrustProfilerMP.Game;
 internal static class Hooks
 {
     // Set by Declare(). Feature.Run(...) only runs code while that feature is ON.
-    public static Feature Panel = null!, Rename = null!;
+    public static Feature Panel = null!, Rename = null!, Link = null!;
 
     /// <summary>Called once by SE2Core at install time to declare the features and their hooks.</summary>
     public static void Declare()
@@ -39,6 +39,10 @@ internal static class Hooks
             if (GridPanel.TerminalScreenField == null)
                 Log.Write($"Terminal-closed detection off ({why}); live refresh stops after 15 minutes instead.");
         });
+
+        // Host <-> guest link (shared PeLink.cs, tag "TP"): guests ask the host for the reading.
+        Link = PeLink.Define("TP", "ThrustProfilerMP");
+        GuestThrust.Setup();
 
         Rename = Feature.Define("Name thrusters by direction (key)", f =>
         {
@@ -59,7 +63,17 @@ internal static class Hooks
             if (client == null)
                 GridPanel.Reset();
             else
+            {
                 GridPanel.CheckTerminalOpen(client);
+                GuestThrust.CaptureLocalIdentity(client);
+            }
+        });
+        // Link housekeeping (hello/welcome), then the guest's request refresh.
+        Link.Run(() =>
+        {
+            PeLink.Tick();
+            if (Sessions.Server == null)
+                Panel.Run(GuestThrust.Tick);
         });
         Rename.Run(() =>
         {

@@ -80,7 +80,13 @@ internal static class GridScan
     ///   2. pick the reference seat and turn grid axes into seat-relative directions;
     ///   3. empty mass = the grid's total mass minus cargo and crew.
     /// </summary>
-    public static GridReading Read(Entity grid)
+    public static GridReading Read(Entity grid) => Read(grid, null, false);
+
+    /// <summary>
+    /// viewerSeat: the seat block the asking player sits in (null if standing). viewerKnown: we know
+    /// who is asking, so an occupied seat that isn't theirs is "another player's seat", not "your seat".
+    /// </summary>
+    public static GridReading Read(Entity grid, Entity? viewerSeat, bool viewerKnown)
     {
         var r = new GridReading();
         // Air density and water submersion where the grid is: they set each thrust type's efficiency.
@@ -142,9 +148,14 @@ internal static class GridScan
 
         // Step 2: the reference seat, in order of preference: the occupied cockpit, any occupied
         // seat, the first cockpit, or (none at all) the grid's own axes.
-        CubeBlockComponent? reference = pilotedCockpit ?? piloted;
-        if (reference != null)
+        CubeBlockComponent? mine = viewerSeat != null ? Find<CubeBlockComponent>(viewerSeat) : null;
+        if (mine != null && !ReferenceEquals(mine.Grid?.Entity, grid))
+            mine = null;   // seated on another grid
+        CubeBlockComponent? reference = mine ?? pilotedCockpit ?? piloted;
+        if (mine != null)
             r.Reference = RefKind.SeatedHere;
+        else if (reference != null)
+            r.Reference = viewerKnown ? RefKind.SomeoneSeated : RefKind.SeatedHere;
         else
         {
             reference = firstCockpit;

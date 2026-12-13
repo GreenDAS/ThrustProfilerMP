@@ -145,14 +145,29 @@ internal static class GridPanel
         if (grid == null)
         {
             Clear(vm);
+            GuestThrust.Clear();
             return;
         }
         var req = new Request { Vm = vm, GridId = grid.EntityId };
         InjectIntoExistingScreens();
         // The status box may only be built/attached after this selection change: look again shortly.
         Dispatcher.UIThread.Post(() => Hooks.Panel.Run(InjectIntoExistingScreens), DispatcherPriority.Background);
-        SetText(Sessions.Server != null ? GridText.Waiting : GridText.NeedsSinglePlayer);
-        // Without an in-process server (multiplayer guest) there's nothing to read.
+        if (Sessions.Server == null)
+        {
+            // Multiplayer guest: ask the host through the link (GuestThrust). Replies arrive later
+            // and are shown only while this same grid is still selected.
+            SetText(GuestThrust.Select(grid.DisplayName ?? "", grid.Mass, text =>
+            {
+                if (StillShowing(req))
+                    SetText(text);
+            }));
+        }
+        else
+        {
+            GuestThrust.Clear();
+            SetText(GridText.Waiting);
+        }
+        // Without an in-process server (multiplayer guest) there's nothing to read here.
         lock (Gate)
         {
             _current = Sessions.Server != null ? req : null;
@@ -224,7 +239,9 @@ internal static class GridPanel
         string text;
         try
         {
-            var reading = GridScan.Read(req.Grid);
+            // Relative to the host player's own seat when we know who that is (multiplayer host).
+            var (known, seat) = GuestThrust.LocalSeat(server);
+            var reading = GridScan.Read(req.Grid, seat, known);
             text = GridText.Format(reading, Renamer.KeyLabel);
             if (!_loggedServer)
             {
@@ -278,6 +295,7 @@ internal static class GridPanel
     /// <summary>Forget the selection (terminal closed or world unloaded).</summary>
     public static void Reset()
     {
+        GuestThrust.Clear();
         lock (Gate)
         {
             _current = null;
