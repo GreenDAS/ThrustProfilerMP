@@ -42,6 +42,7 @@ internal static class GridPanel
     private static bool _pending;          // new selection: read it on the very next server tick
     private static int _serverTicks;       // ticks since the last read (60 ~ 1 second)
     private static bool _loggedUi, _loggedServer, _loggedInject, _loggedScan;   // first-time log lines
+    private static bool _noSeatLookup;   // this game build has no possession list (retail 4.1)
 
     // UI thread only.
     // Every TextBlock we added (weak references, so closed screens can be garbage-collected).
@@ -240,7 +241,19 @@ internal static class GridPanel
         try
         {
             // Relative to the host player's own seat when we know who that is (multiplayer host).
-            var (known, seat) = GuestThrust.LocalSeat(server);
+            // Older game builds (retail 4.1) have no possession list: the lookup then throws a
+            // TypeLoadException, and we fall back to the single-player rule (any occupied seat).
+            bool known = false;
+            Entity? seat = null;
+            if (!_noSeatLookup)
+            {
+                try { (known, seat) = GuestThrust.LocalSeat(server); }
+                catch (Exception ex) when (ex is TypeLoadException or MissingMemberException)
+                {
+                    _noSeatLookup = true;
+                    Log.Write($"Seat lookup by player isn't available in this game build ({ex.GetType().Name}); using any occupied seat, as in single player.");
+                }
+            }
             var reading = GridScan.Read(req.Grid, seat, known);
             text = GridText.Format(reading, Renamer.KeyLabel);
             if (!_loggedServer)
