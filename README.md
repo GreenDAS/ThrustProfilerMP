@@ -11,7 +11,7 @@ save you care about first.
 
 ## Download and install (no building needed)
 
-**Needs greensutil:** this plugin requires `GreensUtil.dll` ([greensutil](https://github.com/GreenDAS/GreensUtil), GreenDAS's shared helper plugin). A copy is in the zip. It must be **first** in `-plugins:`.
+**Needs greensutil:** this plugin requires `GreensUtil.dll` (greensutil, GreenDAS's shared helper plugin). GreensUtil is a **separate plugin and is not in this zip**: download it from **[GreensUtil releases](https://github.com/GreenDAS/GreensUtil/releases/latest)** and put `GreensUtil.dll` **first** in `-plugins:`, ahead of this plugin.
 
 **This build is untested in game.**
 
@@ -23,9 +23,10 @@ button if you want it (see [Build it yourself](#build-it-yourself)).
 
 1. Download **[ThrustProfilerMP.zip](https://github.com/GreenDAS/ThrustProfilerMP/releases/latest/download/ThrustProfilerMP.zip)**. It holds only the plugin, no source code.
    (It's also on this repo's [Releases](https://github.com/GreenDAS/ThrustProfilerMP/releases) page, on the right.)
-2. Unzip it anywhere. Keep `ThrustProfilerMP.dll`, `GreensUtil.dll` and `0Harmony.dll` together in
-   the same folder. `GreensUtil.dll` is greensutil, the shared helper plugin all GreenDAS plugins
-   use; the plugin needs it and Harmony next to it.
+2. Unzip it anywhere. Keep `ThrustProfilerMP.dll` and `0Harmony.dll` together in the same folder;
+   the plugin needs Harmony next to it. `GreensUtil.dll` (greensutil, the shared helper plugin all
+   GreenDAS plugins use) is not in this zip: download it separately from
+   [GreensUtil releases](https://github.com/GreenDAS/GreensUtil/releases/latest) (once, for all GreenDAS plugins).
 3. In your Steam library, right-click the Space Engineers 2 playtest, choose **Properties**, and in
    **Launch Options** add the full paths to both DLLs, **GreensUtil.dll first**:
    `-plugins:"C:\full\path\to\GreensUtil.dll;C:\full\path\to\ThrustProfilerMP.dll"`
@@ -89,7 +90,8 @@ To rebind, create `keys.json` next to `ThrustProfilerMP.dll`, e.g. `{"nameThrust
 ## Third-party
 
 Uses [Harmony](https://github.com/pardeike/Harmony) (`0Harmony.dll`), MIT licence - see
-`0Harmony-LICENSE.txt`. Uses greensutil (`GreensUtil.dll`), GreenDAS's shared helper plugin, MIT licence.
+`0Harmony-LICENSE.txt`. Needs greensutil (`GreensUtil.dll`), GreenDAS's shared helper plugin, MIT licence,
+installed separately from its [releases](https://github.com/GreenDAS/GreensUtil/releases/latest).
 
 ## Build it yourself
 
@@ -99,8 +101,8 @@ You only need this if you want to change the code: the plugin zip above already 
    from your own install; none are included in this repo.
 2. Install the [.NET SDK](https://dotnet.microsoft.com/download), version 9 or newer
    (the game runs on .NET 9).
-3. Get `GreensUtil.dll` (from the plugin zip above, or build [greensutil](https://github.com/GreenDAS)
-   yourself). The build looks for it in `..\GreensUtil\bin\Deploy\`; to use another copy, add
+3. Get `GreensUtil.dll` (from [GreensUtil releases](https://github.com/GreenDAS/GreensUtil/releases/latest), or build
+   [greensutil](https://github.com/GreenDAS/GreensUtil) yourself). The build looks for it in `..\GreensUtil\bin\Deploy\`; to use another copy, add
    `-p:GreensUtilDll="C:\path\to\GreensUtil.dll"` to the command below.
 4. Download this repo (green **Code** button, then **Download ZIP**, or `git clone`), open
    PowerShell in its folder and run this, with your own Steam library path:
