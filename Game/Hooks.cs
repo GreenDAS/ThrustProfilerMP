@@ -2,7 +2,6 @@
 // against the installed game at startup; if an update renamed something, only that feature is
 // switched off (with a line in the log) instead of crashing the game.
 using Keen.Game2.Client.UI.TerminalScreen.ControlPanel;
-using Keen.Game2.Simulation.WorldObjects.Shared;
 using Keen.VRage.DCS.Scenes;
 using SE2Core;
 
@@ -12,7 +11,10 @@ namespace ThrustProfilerMP.Game;
 /// Features:
 ///  - Panel:  select the grid row in the terminal Control Panel to see max thrust in each of the six
 ///            directions relative to the seat you're in (else the first cockpit), plus empty mass.
-///            Read on the in-process server (single player), refreshed about once a second.
+///            Every player (guest, host, single player) reads the grid from their own game's copy,
+///            refreshed about once a second (GridPanel). Fully player-side since 2026-12-15: the
+///            plugin sends nothing over the network, so the host doesn't need it. Grids not loaded
+///            in your game show "Grid not loaded".
 ///  - Rename: press a key (default NumpadMultiply) while seated to add the direction word to every
 ///            thruster's name on that grid. Only on the key press, never automatically.
 /// </summary>
@@ -20,7 +22,8 @@ namespace ThrustProfilerMP.Game;
 internal static class Hooks
 {
     // Set by Declare(). Feature.Run(...) only runs code while that feature is ON.
-    public static Feature Panel = null!, Rename = null!, Link = null!;
+    // (The host-guest "Link" feature was removed on 2026-12-15 with the host request.)
+    public static Feature Panel = null!, Rename = null!;
 
     /// <summary>Called once by SE2Core at install time to declare the features and their hooks.</summary>
     public static void Declare()
@@ -32,7 +35,10 @@ internal static class Hooks
             // The grid status box (Mass / PCU / Owner) was created: we add our own text block to it.
             // ".ctor" is how Harmony names a constructor.
             f.Postfix(typeof(Keen.Game2.Client.UI.TerminalScreen.ControlPanel.Views.GridStatusScreen), ".ctor", typeof(Hooks), nameof(StatusScreenCtorPostfix));
-            // Every simulation tick: the server-side reading happens here.
+            // A terminal screen was opened: remember it, so a grid selection can find the block
+            // (client entity) the terminal was opened on (GridPanel step 1).
+            f.Postfix(typeof(Keen.Game2.Client.UI.TerminalScreen.TerminalScreenViewModel), ".ctor", typeof(Hooks), nameof(TerminalCtorPostfix));
+            // Every simulation tick, client and server scenes: finding and reading the grid happen here.
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(PanelTickPostfix));
             // Optional: lets the refresh stop as soon as the terminal closes.
             GridPanel.TerminalScreenField = Bind.Field(typeof(Keen.Game2.Client.UI.InGame.SessionInGameUISessionComponent), "_terminalScreen", out var why);
@@ -40,15 +46,10 @@ internal static class Hooks
                 Log.Write($"Terminal-closed detection off ({why}); live refresh stops after 15 minutes instead.");
         });
 
-        // Host <-> guest link (shared PeLink.cs, tag "TP"): guests ask the host for the reading.
-        Link = PeLink.Define("TP", "ThrustProfilerMP");
-        GuestThrust.Setup();
-
         Rename = Feature.Define("Name thrusters by direction (key)", f =>
         {
-            // A character sat down in a seat: remember which seat is the player's.
-            f.Postfix(typeof(SeatableComponent), "SittingStarted", typeof(Hooks), nameof(SittingStartedPostfix));
-            // Every simulation tick: a pending rename is carried out on the server here.
+            // Every simulation tick: a pending rename finds your seat (client tick on retail) and is
+            // carried out on the server here. Your seat is found by the game's ids (Renamer).
             f.Postfix(typeof(Scene), "Tick", typeof(Hooks), nameof(RenameTickPostfix));
         });
     }
@@ -56,6 +57,8 @@ internal static class Hooks
     /// <summary>Engine thread, 1 Hz (called by the plugin's pump).</summary>
     public static void Tick()
     {
+        // Who the local player is, and forgetting players when the world unloads, is greensutil's
+        // job now (GreensUtil.Player), so nothing for that here.
         Panel.Run(() =>
         {
             // No world loaded: forget the selection. Otherwise stop refreshing once the terminal closes.
@@ -63,17 +66,7 @@ internal static class Hooks
             if (client == null)
                 GridPanel.Reset();
             else
-            {
                 GridPanel.CheckTerminalOpen(client);
-                GuestThrust.CaptureLocalIdentity(client);
-            }
-        });
-        // Link housekeeping (hello/welcome), then the guest's request refresh.
-        Link.Run(() =>
-        {
-            PeLink.Tick();
-            if (Sessions.Server == null)
-                Panel.Run(GuestThrust.Tick);
         });
         Rename.Run(() =>
         {
@@ -90,11 +83,11 @@ internal static class Hooks
     private static void StatusScreenCtorPostfix(Keen.Game2.Client.UI.TerminalScreen.ControlPanel.Views.GridStatusScreen __instance) =>
         Panel.Run(() => GridPanel.OnStatusScreenBuilt(__instance));
 
+    private static void TerminalCtorPostfix(Keen.Game2.Client.UI.TerminalScreen.TerminalScreenViewModel __instance) =>
+        Panel.Run(() => GridPanel.OnTerminalBuilt(__instance));
+
     private static void PanelTickPostfix(Scene __instance) =>
         Panel.Run(() => GridPanel.OnSceneTick(__instance));
-
-    private static void SittingStartedPostfix(SeatableComponent __instance) =>
-        Rename.Run(() => Renamer.OnSittingStarted(__instance));
 
     private static void RenameTickPostfix(Scene __instance) =>
         Rename.Run(() => Renamer.OnSceneTick(__instance));

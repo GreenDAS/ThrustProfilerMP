@@ -68,6 +68,23 @@
     <PackageReference Include="Lib.Harmony" Version="2.3.6" />
   </ItemGroup>
 
+  <!-- greensutil (GreensUtil.dll), the shared helper plugin with Player, Grid, Lookup and PluginLog.
+       Referenced at build time only, never copied into bin (Private=false): players load the ONE copy
+       listed first in the -plugins: line. By default the build uses the deployed copy in the sibling
+       GreensUtil project; pass -p:GreensUtilDll="<path>\GreensUtil.dll" to use another one. -->
+  <PropertyGroup>
+    <GreensUtilDll Condition="'$(GreensUtilDll)' == ''">$(MSBuildThisFileDirectory)..\GreensUtil\bin\Deploy\GreensUtil.dll</GreensUtilDll>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GreensUtil">
+      <HintPath>$(GreensUtilDll)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+  <Target Name="CheckGreensUtil" BeforeTargets="ResolveAssemblyReferences" Condition="!Exists('$(GreensUtilDll)')">
+    <Error Text="GreensUtil.dll not found at $(GreensUtilDll). Build greensutil first (its deploy.cmd), or pass -p:GreensUtilDll=&quot;path\to\GreensUtil.dll&quot;." />
+  </Target>
+
   <!-- Game assemblies: referenced in place, never copied (Private=false). Add more as needed;
        unused references cost nothing. -->
   <ItemGroup>

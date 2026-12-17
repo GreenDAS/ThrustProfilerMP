@@ -1,4 +1,6 @@
-# Build -> copy to bin\Deploy -> launch Space Engineers 2 with the plugin.
+# Build -> copy to bin\Deploy -> launch Space Engineers 2 with greensutil and the plugin.
+# greensutil (GreensUtil.dll, the shared helper plugin) is loaded FIRST, from the sibling GreensUtil
+# project's bin\Deploy (build it there with its deploy.cmd).
 # The game locks the DLL it loaded, so it always runs a deploy COPY and the build output stays writable.
 #   run-game.ps1            build, deploy, launch
 #   run-game.ps1 -NoLaunch  build + deploy only (then start the game yourself, e.g. from Steam)
@@ -12,6 +14,8 @@ $repo = $PSScriptRoot
 $name = "ThrustProfilerMP"
 $deployDir = Join-Path $repo "bin\Deploy"
 $deployed = Join-Path $deployDir "$name.dll"
+$greens = [IO.Path]::GetFullPath((Join-Path $repo "..\GreensUtil\bin\Deploy\GreensUtil.dll"))
+if (-not (Test-Path $greens)) { throw "GreensUtil.dll not found at $greens. Build greensutil first (GreensUtil\deploy.cmd)." }
 
 $localProps = Join-Path $repo "Game2Dir.local.props"
 
@@ -48,15 +52,16 @@ New-Item -ItemType Directory -Force $deployDir | Out-Null
 Copy-Item (Join-Path $repo "bin\Debug\*.dll") $deployDir -Force   # plugin + 0Harmony.dll
 Copy-Item (Join-Path $repo "bin\Debug\*.pdb") $deployDir -Force -ErrorAction SilentlyContinue
 Write-Host "Deployed: $deployed"
-Write-Host "Plugin log: $env:APPDATA\SpaceEngineers2\ThrustProfilerMP\"
+Write-Host "Plugin log: $env:APPDATA\SpaceEngineers2\ThrustProfilerMP\ThrustProfilerMP.log"
 Write-Host "Game log:   $env:APPDATA\SpaceEngineers2\Temp\Logs\"
 
 if ($NoLaunch) {
-    Write-Host "Not launching. Steam Launch Options alternative:  -plugins:`"$deployed`""
+    Write-Host "Not launching. Steam Launch Options alternative (greensutil first):  -plugins:`"$greens;$deployed`""
     exit 0
 }
 
 Write-Host "Launching: $gameExe"
 # Quote the argument: a path with spaces is otherwise split by the OS argument parser.
 # Launching the exe directly is fine: the game asks Steam to relaunch it and -plugins: survives.
-Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$deployed`""
+# greensutil first: the plugin waits for it and stays off without it.
+Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$greens;$deployed`""

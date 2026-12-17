@@ -29,20 +29,23 @@ internal sealed class GridReading
     public float? EmptyMassKg;
     /// <summary>Kilograms of inventory contents and seated characters (total mass minus empty mass).</summary>
     public float? CargoAndCrewKg;
+    // The two below are for the log only (not shown in the panel).
+    /// <summary>Total mass in kg the empty mass was compared with. Null when not known.</summary>
+    public float? TotalMassKg;
+    /// <summary>True when "available" came from the grid's own MaxThrustData (the normal case),
+    /// false when it was summed per thruster because the grid had none.</summary>
+    public bool AvailableFromGrid;
 }
 
 /// <summary>Builds the text shown in the grid's status box, and the direction words for renaming.</summary>
 internal static class GridText
 {
-    // Shown until the first server reading arrives.
+    // Shown from the moment the row is selected until the first reading (from your own game) arrives.
     public const string Waiting = "Thrust and empty mass: reading...";
-    // Shown as a multiplayer guest, where the plugin can't read the server's state.
-    public const string NeedsSinglePlayer = "Thrust and empty mass are only available in single player.";
-    // Multiplayer guest: what the host link says.
-    public const string WaitingForHost = "Thrust and empty mass: asking the host...";
-    public const string HostLacksPlugin = "Host doesn't run Thrust Profiler MP, so thrust and empty mass can't be read here.";
-    public const string HostGridNotFound = "Thrust and empty mass: the host couldn't find this grid.";
-    public const string HostNoAnswer = "Thrust and empty mass: no answer from the host yet.";
+    // Every player reads the grid from their own game (nothing is asked of the host). Shown when the
+    // grid can't be found there after 5 tries, one a second: normally it's too far away to be loaded.
+    // Dan's wording (2026-12-15).
+    public const string NotLoaded = "Grid not loaded";
 
     /// <summary>The English word for a direction, used in the panel and in thruster names.</summary>
     public static string Word(RelDir d) => d switch
@@ -143,39 +146,4 @@ internal static class GridText
 
     /// <summary>Whole kilograms with thousands separators, such as "12,345 kg".</summary>
     public static string Mass(float kg) => kg.ToString("#,0", CultureInfo.InvariantCulture) + " kg";
-
-    // ---------------- host -> guest reply, as short text ----------------
-    // "<refKind>;<thrusters>;<rated x6>;<available x6>;<emptyKg or ->;<extraKg or ->;<refName>"
-    // Whole newtons/kilograms; the name goes last because it may contain any character.
-
-    public static string Encode(GridReading r)
-    {
-        var ci = CultureInfo.InvariantCulture;
-        var sb = new StringBuilder();
-        sb.Append((int)r.Reference).Append(';').Append(r.Thrusters);
-        foreach (var v in r.RatedN) sb.Append(';').Append(MathF.Round(v).ToString("0", ci));
-        foreach (var v in r.AvailableN) sb.Append(';').Append(MathF.Round(v).ToString("0", ci));
-        sb.Append(';').Append(r.EmptyMassKg is float e ? MathF.Round(e).ToString("0", ci) : "-");
-        sb.Append(';').Append(r.CargoAndCrewKg is float x ? MathF.Round(x).ToString("0", ci) : "-");
-        sb.Append(';').Append(r.ReferenceName);
-        return sb.ToString();
-    }
-
-    public static GridReading? Decode(string s)
-    {
-        var ci = CultureInfo.InvariantCulture;
-        var f = s.Split(';', 17);
-        if (f.Length != 17 || !int.TryParse(f[0], out int kind) || !int.TryParse(f[1], out int n))
-            return null;
-        var r = new GridReading { Reference = (RefKind)kind, Thrusters = n, ReferenceName = f[16] };
-        for (int i = 0; i < 6; i++)
-        {
-            if (!float.TryParse(f[2 + i], NumberStyles.Float, ci, out r.RatedN[i]) ||
-                !float.TryParse(f[8 + i], NumberStyles.Float, ci, out r.AvailableN[i]))
-                return null;
-        }
-        r.EmptyMassKg = float.TryParse(f[14], NumberStyles.Float, ci, out var e) ? (float?)e : null;
-        r.CargoAndCrewKg = float.TryParse(f[15], NumberStyles.Float, ci, out var x) ? (float?)x : null;
-        return r;
-    }
 }

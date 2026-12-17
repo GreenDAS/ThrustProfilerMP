@@ -11,6 +11,10 @@ save you care about first.
 
 ## Download and install (no building needed)
 
+**Needs greensutil:** this plugin requires `GreensUtil.dll` ([greensutil](https://github.com/GreenDAS/GreensUtil), GreenDAS's shared helper plugin). A copy is in the zip. It must be **first** in `-plugins:`.
+
+**This build is untested in game.**
+
 This copy is for the Space Engineers 2 **multiplayer playtest**, which is its own app in your
 Steam library.
 
@@ -19,12 +23,15 @@ button if you want it (see [Build it yourself](#build-it-yourself)).
 
 1. Download **[ThrustProfilerMP.zip](https://github.com/GreenDAS/ThrustProfilerMP/releases/latest/download/ThrustProfilerMP.zip)**. It holds only the plugin, no source code.
    (It's also on this repo's [Releases](https://github.com/GreenDAS/ThrustProfilerMP/releases) page, on the right.)
-2. Unzip it anywhere. Keep `ThrustProfilerMP.dll` and `0Harmony.dll` together in the same folder;
-   the plugin needs Harmony next to it.
+2. Unzip it anywhere. Keep `ThrustProfilerMP.dll`, `GreensUtil.dll` and `0Harmony.dll` together in
+   the same folder. `GreensUtil.dll` is greensutil, the shared helper plugin all GreenDAS plugins
+   use; the plugin needs it and Harmony next to it.
 3. In your Steam library, right-click the Space Engineers 2 playtest, choose **Properties**, and in
-   **Launch Options** add the full path to the DLL:
-   `-plugins:"C:\full\path\to\ThrustProfilerMP.dll"`
-   To run several plugins at once, list every DLL inside one `-plugins:"..."`, separated by semicolons.
+   **Launch Options** add the full paths to both DLLs, **GreensUtil.dll first**:
+   `-plugins:"C:\full\path\to\GreensUtil.dll;C:\full\path\to\ThrustProfilerMP.dll"`
+   To run several plugins at once, list every DLL inside one `-plugins:"..."`, separated by
+   semicolons, with `GreensUtil.dll` once, at the front. Without it Thrust Profiler stays off and
+   its log says "put GreensUtil.dll first in the -plugins: line".
 4. Start the playtest from Steam.
 5. Load a world, sit in a cockpit, open the terminal (Control Panel) and select the grid row at the top of the block list.
 
@@ -34,9 +41,29 @@ button if you want it (see [Build it yourself](#build-it-yourself)).
   Nobody seated: the first cockpit on the grid. No cockpit: the grid's own axes. A direction shows
   "(now ...)" when thrusters are off, unpowered, out of fuel or weak in this atmosphere.
 - Empty mass: the grid's mass without cargo and crew (the game's own Mass figure includes them).
+  It is the sum of the blocks' own masses; "plus ... cargo and crew" is the rest of the grid's mass.
 - Name thrusters: press the key while seated and every thruster on that grid gets the direction it pushes
   added to its current name, e.g. "Atmospheric Thruster 1m Up". Nothing is renamed until you press it;
   pressing again replaces the direction word instead of adding another.
+
+## Multiplayer: who needs it
+
+Only the players who want the panel. Each player reads the grid from **their own game**, so the
+host does **not** need the plugin for anything, and the plugin sends nothing over the network.
+How it finds the grid you selected, in order:
+
+1. The grid of the block you opened the terminal on (the first row).
+2. The grid of the seat you sit in (host and single player confirm this by the game's id).
+3. Host and single player: the game's own id for the row.
+4. Last resort: the only loaded grid with the same name, PCU and mass (the log says when this was used).
+
+If none of these finds it (it tries 5 times, once a second, and logs each try), the grid isn't loaded in your game,
+normally because it's too far away, and the panel shows **Grid not loaded**. It looks again every
+10 seconds while the row stays selected, so it fills in once you get close.
+
+**Thrust override:** a thruster with an override set is left out of "(now ...)" on the playtest,
+but partly counted on the regular game (max thrust times the override level). That is how each
+game build reports available thrust, so the two can show different numbers for the same ship.
 
 ## Keys
 
@@ -46,20 +73,23 @@ To rebind, create `keys.json` next to `ThrustProfilerMP.dll`, e.g. `{"nameThrust
 
 ## Known limits
 
-- Single player only (it reads the in-process server).
+- Grids that are not loaded in your game (far away) show "Grid not loaded"; nobody else is asked.
+- Naming thrusters by key needs single player or the host (a guest can't rename this way yet).
 - Main grid only: thrusters on rotor/piston subgrids are not counted or renamed.
 - Direction words are English.
 - Built against Space Engineers 2 4.1.1.97 (Steam). A game update can break it.
 
 ## Logs
 
-- Plugin: `%APPDATA%\SpaceEngineers2\ThrustProfilerMP\`
+- Plugin: `%APPDATA%\SpaceEngineers2\ThrustProfilerMP\ThrustProfilerMP.log`, one file, started fresh each
+  time the game starts (older timestamped logs in that folder are deleted).
+- greensutil: `%APPDATA%\SpaceEngineers2\GreensUtil\GreensUtil.log`
 - Game: `%APPDATA%\SpaceEngineers2\Temp\Logs\` (search for "Plugin NOT loaded" if nothing happens)
 
 ## Third-party
 
 Uses [Harmony](https://github.com/pardeike/Harmony) (`0Harmony.dll`), MIT licence - see
-`0Harmony-LICENSE.txt`.
+`0Harmony-LICENSE.txt`. Uses greensutil (`GreensUtil.dll`), GreenDAS's shared helper plugin, MIT licence.
 
 ## Build it yourself
 
@@ -69,7 +99,10 @@ You only need this if you want to change the code: the plugin zip above already 
    from your own install; none are included in this repo.
 2. Install the [.NET SDK](https://dotnet.microsoft.com/download), version 9 or newer
    (the game runs on .NET 9).
-3. Download this repo (green **Code** button, then **Download ZIP**, or `git clone`), open
+3. Get `GreensUtil.dll` (from the plugin zip above, or build [greensutil](https://github.com/GreenDAS)
+   yourself). The build looks for it in `..\GreensUtil\bin\Deploy\`; to use another copy, add
+   `-p:GreensUtilDll="C:\path\to\GreensUtil.dll"` to the command below.
+4. Download this repo (green **Code** button, then **Download ZIP**, or `git clone`), open
    PowerShell in its folder and run this, with your own Steam library path:
 
    ```powershell
@@ -78,11 +111,12 @@ You only need this if you want to change the code: the plugin zip above already 
 
    Give the playtest's path: without it, the build finds the regular game instead, and a DLL
    built against the regular game may not load in the playtest. `ThrustProfilerMP.dll` and
-   `0Harmony.dll` appear in `bin\Release\`. Use them like the files in the plugin zip.
+   `0Harmony.dll` appear in `bin\Release\`. Use them like the files in the plugin zip, with
+   `GreensUtil.dll` first in the launch line.
 
 Handy scripts in the repo:
 
-- `run-game.ps1` builds, deploys a copy to `bin\Deploy` and launches the game.
+- `run-game.ps1` builds, deploys a copy to `bin\Deploy` and launches the game with greensutil first.
 - `publish-release.ps1 -Version <x.y.z>` builds the plugin zip and publishes it as a GitHub release.
 - `package.ps1` makes a shareable zip in `dist\`.
 

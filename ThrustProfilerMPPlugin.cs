@@ -10,7 +10,13 @@ namespace ThrustProfilerMP;
 /// <summary>
 /// SE2 prototype: ThrustProfilerMP.
 ///
-/// TODO: one paragraph on what the player experiences and how the prototype does it.
+/// Select a grid row in the terminal Control Panel to see max thrust per direction (relative to your
+/// seat) and empty mass; press a key while seated to add direction words to thruster names.
+///
+/// Built on greensutil (GreensUtil.dll, the shared helper plugin, Dan's design 2026-12-15): players,
+/// grids, id lookups with retries and the log come from greensutil's Player, Grid, Lookup and
+/// PluginLog classes. GreensUtil.dll must come FIRST in the -plugins: line. This plugin waits for it
+/// (GreensGate) and does nothing until greensutil is ready.
 ///
 /// Layout (keeps game updates cheap - see the skill's "Surviving game updates"):
 ///   Game\      the ONLY code that touches the game: feature declarations + hooks (Game\Hooks.cs)
@@ -18,13 +24,13 @@ namespace ThrustProfilerMP;
 ///   *.cs       the prototype's own logic, on plain data. No Keen.* namespaces except math.
 ///   SE2Core\   shared core, vendored from the skill (log, sessions, features, compat). Don't edit.
 ///
-/// Load: SpaceEngineers2.exe "-plugins:C:\path\to\ThrustProfilerMP.dll"
-/// Log:  %APPDATA%\SpaceEngineers2\ThrustProfilerMP\ThrustProfilerMP*.log
+/// Load: SpaceEngineers2.exe "-plugins:C:\path\to\GreensUtil.dll;C:\path\to\ThrustProfilerMP.dll"
+/// Log:  %APPDATA%\SpaceEngineers2\ThrustProfilerMP\ThrustProfilerMP.log (one file, emptied each launch)
 ///
 /// How it starts up:
 ///   1. The constructor only opens the log and starts a 1-second timer (nothing else is safe yet).
 ///   2. Each timer tick runs Pump() on a thread-pool thread. Pump waits until the game engine
-///      exists, then installs the Harmony patches once (Feature.InstallAll).
+///      exists and greensutil is ready, then installs the Harmony patches once (Feature.InstallAll).
 ///   3. From then on, every second Pump queues one Tick onto the engine thread, which refreshes
 ///      the known game sessions and lets the plugin's features do their periodic work.
 /// </summary>
@@ -38,7 +44,10 @@ public class ThrustProfilerMPPlugin : IPlugin, IDisposable
     private int _tickQueued;
     // Set when the game shuts the plugin down; volatile because several threads read it.
     private volatile bool _disposed;
+    // Waits for greensutil before anything else runs (see GreensGate).
+    private readonly GreensGate _greens = new();
 
+    /// <summary>Called by the game when it loads ThrustProfilerMP.dll.</summary>
     public ThrustProfilerMPPlugin(PluginHost host)
     {
         // Keep the constructor tiny. The game relaunches itself once at startup, so this runs in
@@ -57,7 +66,8 @@ public class ThrustProfilerMPPlugin : IPlugin, IDisposable
         try
         {
             // Only the process that brings up the engine gets past this check.
-            if (!_disposed && VRageCore.HasValue)
+            // Also wait for greensutil: every feature uses its classes.
+            if (!_disposed && VRageCore.HasValue && _greens.Check())
             {
                 if (!_installed)
                 {
@@ -93,7 +103,7 @@ public class ThrustProfilerMPPlugin : IPlugin, IDisposable
             // Never let an exception escape a timer thread: it would take the whole game down.
             Log.Write($"Pump error: {ex.Message}");
         }
-        // Write any buffered log lines to disk.
+        // Write any buffered log lines to disk (greensutil flushes too, but only while its own plugin runs).
         Log.Flush();
     }
 

@@ -1,5 +1,5 @@
 # Builds Release and zips a package a player can run without building anything:
-#   ThrustProfilerMP.dll, 0Harmony.dll, launch.cmd (double-click), launch.ps1, find-game.ps1, README.md, 0Harmony-LICENSE.txt,
+#   ThrustProfilerMP.dll, GreensUtil.dll, 0Harmony.dll, launch.cmd (double-click), launch.ps1, find-game.ps1, README.md, 0Harmony-LICENSE.txt,
 #   built-for.txt (the game build it was compiled against - the launcher won't pick an older one)
 # Output: dist\ThrustProfilerMP_v<version>.zip
 param([string]$Version = "0.1.0")
@@ -17,6 +17,11 @@ New-Item -ItemType Directory -Force $stage | Out-Null
 
 Copy-Item (Join-Path $repo "bin\Release\$name.dll") $stage
 Copy-Item (Join-Path $repo "bin\Release\0Harmony.dll") $stage
+# greensutil, the shared helper plugin this plugin needs (Private=false, so not in bin: take the
+# copy the build referenced). Players list it FIRST in -plugins:.
+$greensDll = [IO.Path]::GetFullPath((Join-Path $repo "..\GreensUtil\bin\Deploy\GreensUtil.dll"))
+if (-not (Test-Path $greensDll)) { throw "GreensUtil.dll not found at $greensDll. Build greensutil first." }
+Copy-Item $greensDll $stage
 Copy-Item (Join-Path $repo "tools\launch.cmd") $stage
 Copy-Item (Join-Path $repo "tools\launch.ps1") $stage
 Copy-Item (Join-Path $repo "tools\find-game.ps1") $stage

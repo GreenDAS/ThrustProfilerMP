@@ -1,9 +1,12 @@
-# Starts Space Engineers 2 (retail, Steam) with the ThrustProfilerMP.dll sitting next to this script.
+# Starts Space Engineers 2 (Steam) with GreensUtil.dll and ThrustProfilerMP.dll sitting next to this script
+# (greensutil, the shared helper plugin, is loaded first).
 # A plugin needs the game build it was made for or newer - an older game refuses it. package.ps1
 # records that build in built-for.txt; if Steam's install is older, update the game in Steam.
 $ErrorActionPreference = "Stop"
 $plugin = Join-Path $PSScriptRoot "ThrustProfilerMP.dll"
 if (-not (Test-Path $plugin)) { throw "ThrustProfilerMP.dll not found next to this script." }
+$greens = Join-Path $PSScriptRoot "GreensUtil.dll"
+if (-not (Test-Path $greens)) { throw "GreensUtil.dll not found next to this script. Thrust Profiler needs it (it comes in the same zip)." }
 $minVersion = [version]"0.0"
 $builtFor = Join-Path $PSScriptRoot "built-for.txt"
 if (Test-Path $builtFor) { [void][version]::TryParse((Get-Content $builtFor -Raw).Trim(), [ref]$minVersion) }
@@ -25,4 +28,4 @@ Write-Host "Game:   $gameExe ($version)"
 Write-Host "Plugin: $plugin"
 Write-Host "Log:    $env:APPDATA\SpaceEngineers2\ThrustProfilerMP\"
 # Launching the exe directly is fine: the game asks Steam to relaunch it and -plugins: survives.
-Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$plugin`""
+Start-Process $gameExe -WorkingDirectory $gameDir -ArgumentList "`"-plugins:$greens;$plugin`""
